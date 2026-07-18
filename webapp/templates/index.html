@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Cloud Temperature Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #16213c;
+    --panel-border: #263356;
+    --text: #e6ebf5;
+    --muted: #93a2c2;
+    --accent: #ff8c42;
+    --accent-2: #4fd1c5;
+    --good: #4ade80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 32px;
+  }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; letter-spacing: -0.01em; }
+  .subtitle { color: var(--muted); margin: 0 0 24px; font-size: 0.95rem; }
+
+  .top-row {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    gap: 20px;
+    margin-bottom: 20px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .latest-card { display: flex; flex-direction: column; justify-content: center; }
+  .latest-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .latest-temp { font-size: 2.6rem; font-weight: 700; color: var(--accent); margin: 6px 0; }
+  .latest-time { color: var(--muted); font-size: 0.85rem; }
+
+  .filters { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+  .filters label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
+  .filters input[type="date"] {
+    background: #0f172a; border: 1px solid var(--panel-border); color: var(--text);
+    padding: 8px 10px; border-radius: 8px; font-size: 0.9rem;
+  }
+  button {
+    background: var(--accent); color: #1a1206; border: none; font-weight: 600;
+    padding: 9px 16px; border-radius: 8px; cursor: pointer; font-size: 0.9rem;
+  }
+  button.secondary { background: transparent; border: 1px solid var(--panel-border); color: var(--text); }
+  button:hover { opacity: 0.9; }
+
+  .chart-wrap { height: 320px; margin-bottom: 4px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--panel-border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  tbody tr:hover { background: rgba(255,255,255,0.03); }
+  .table-scroll { max-height: 340px; overflow-y: auto; }
+
+  .status-dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--good); margin-right: 6px; box-shadow: 0 0 0 0 rgba(74,222,128,0.5);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(74,222,128,0.5); }
+    70% { box-shadow: 0 0 0 6px rgba(74,222,128,0); }
+    100% { box-shadow: 0 0 0 0 rgba(74,222,128,0); }
+  }
+  .foot-note { color: var(--muted); font-size: 0.78rem; margin-top: 6px; }
+</style>
+</head>
+<body>
+
+  <h1>Cloud Temperature Monitor</h1>
+  <p class="subtitle"><span class="status-dot"></span>Live feed from Supabase &mdash; auto-refreshes every 5 seconds</p>
+
+  <div class="top-row">
+    <div class="card latest-card">
+      <span class="latest-label">Latest Reading</span>
+      <span class="latest-temp" id="latest-temp">{{ latest.temperature if latest else '--' }}&deg;C</span>
+      <span class="latest-time" id="latest-time">
+        {{ (latest.reading_date ~ ' ' ~ latest.reading_time) if latest else 'No data yet' }}
+      </span>
+    </div>
+
+    <div class="card filters">
+      <div>
+        <label for="start_date">From</label>
+        <input type="date" id="start_date">
+      </div>
+      <div>
+        <label for="end_date">To</label>
+        <input type="date" id="end_date">
+      </div>
+      <button id="apply-filter">Apply Filter</button>
+      <button class="secondary" id="clear-filter">Clear</button>
+      <button class="secondary" id="export-csv">Export CSV</button>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px;">
+    <div class="chart-wrap"><canvas id="tempChart"></canvas></div>
+  </div>
+
+  <div class="card">
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Date</th><th>Time</th><th>Temperature (&deg;C)</th></tr></thead>
+        <tbody id="records-body">
+          {% for r in records|reverse %}
+          <tr>
+            <td>{{ r.reading_date }}</td>
+            <td>{{ r.reading_time }}</td>
+            <td>{{ r.temperature }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="3">No readings yet. Start the sensor simulator to populate data.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="foot-note" id="record-count">{{ records|length }} record(s)</p>
+  </div>
+
+<script>
+const ctx = document.getElementById('tempChart').getContext('2d');
+const initialRecords = {{ records | tojson }};
+
+const chart = new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels: initialRecords.map(r => r.reading_time),
+    datasets: [{
+      label: 'Temperature (\u00b0C)',
+      data: initialRecords.map(r => r.temperature),
+      borderColor: '#ff8c42',
+      backgroundColor: 'rgba(255,140,66,0.15)',
+      tension: 0.3,
+      fill: true,
+      pointRadius: 2,
+    }]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: false,
+    scales: {
+      x: { ticks: { color: '#93a2c2', maxTicksLimit: 12 }, grid: { color: '#263356' } },
+      y: { ticks: { color: '#93a2c2' }, grid: { color: '#263356' }, min: 15, max: 45 }
+    },
+    plugins: { legend: { labels: { color: '#e6ebf5' } } }
+  }
+});
+
+function currentFilterParams() {
+  const start = document.getElementById('start_date').value;
+  const end = document.getElementById('end_date').value;
+  const params = new URLSearchParams();
+  if (start) params.set('start_date', start);
+  if (end) params.set('end_date', end);
+  return params.toString();
+}
+
+async function refreshData() {
+  try {
+    const qs = currentFilterParams();
+    const res = await fetch('/api/data' + (qs ? '?' + qs : ''));
+    const data = await res.json();
+    const records = data.records || [];
+
+    chart.data.labels = records.map(r => r.reading_time);
+    chart.data.datasets[0].data = records.map(r => r.temperature);
+    chart.update();
+
+    const tbody = document.getElementById('records-body');
+    if (records.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3">No readings for this range.</td></tr>';
+    } else {
+      tbody.innerHTML = records.slice().reverse().map(r =>
+        `<tr><td>${r.reading_date}</td><td>${r.reading_time}</td><td>${r.temperature}</td></tr>`
+      ).join('');
+    }
+    document.getElementById('record-count').textContent = records.length + ' record(s)';
+
+    if (data.latest) {
+      document.getElementById('latest-temp').textContent = data.latest.temperature + '\u00b0C';
+      document.getElementById('latest-time').textContent = data.latest.reading_date + ' ' + data.latest.reading_time;
+    }
+  } catch (err) {
+    console.error('Refresh failed:', err);
+  }
+}
+
+document.getElementById('apply-filter').addEventListener('click', refreshData);
+document.getElementById('clear-filter').addEventListener('click', () => {
+  document.getElementById('start_date').value = '';
+  document.getElementById('end_date').value = '';
+  refreshData();
+});
+document.getElementById('export-csv').addEventListener('click', () => {
+  const qs = currentFilterParams();
+  window.location.href = '/export/csv' + (qs ? '?' + qs : '');
+});
+
+// Bonus: auto-refresh every 5 seconds without reloading the page
+setInterval(refreshData, 5000);
+</script>
+
+</body>
+</html>
